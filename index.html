@@ -848,7 +848,11 @@ function renderDetail() {
   if (selected.dishes) body.append(element("p", "detail-text", selected.dishes));
   if (selected.note) body.append(element("p", "detail-text", selected.note));
 
-  aside.append(amapLink(selected));
+  const reviewQuery = encodeURIComponent(`${selected.name} ${selected.addr}`);
+  aside.append(
+    amapLink(selected),
+    externalLink("大众点评搜索 ↗", `https://www.dianping.com/search/keyword/2/0_${reviewQuery}`, "source-button"),
+  );
   if (selected.phone) {
     const tel = element("a", "detail-text", selected.phone);
     tel.href = `tel:${selected.phone.replace(/[^+\d]/g, "")}`;
