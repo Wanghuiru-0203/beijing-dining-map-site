@@ -477,12 +477,18 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .key-other { background: var(--other); }
 .map-frame { position: relative; flex: 1 1 auto; overflow: hidden; background: #eae7dc; border-top: 1px solid var(--line); }
 #map { position: absolute; inset: 0; }
-.map-actions { position: absolute; z-index: 1; top: 13px; right: 13px; display: grid; gap: 8px; }
-.zoom-controls, .fit-map { border: 1px solid var(--line); border-radius: 11px; box-shadow: 0 2px 6px #22314d12; background: var(--panel); }
+.map-actions { position: absolute; z-index: 1; top: 13px; right: 13px; display: grid; justify-items: end; gap: 8px; }
+.zoom-controls, .fit-map, .locate-map { border: 1px solid var(--line); border-radius: 11px; box-shadow: 0 2px 6px #22314d12; background: var(--panel); }
 .zoom-controls button, .fit-map { display: grid; place-items: center; width: 42px; height: 41px; padding: 0; font: 600 23px var(--sans); }
 .zoom-controls button { border: 0; border-radius: 10px 10px 0 0; background: none; }
 .zoom-controls button + button { border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
-.zoom-controls button:hover, .fit-map:hover { background: var(--control); }
+.zoom-controls button:hover, .fit-map:hover, .locate-map:not(:disabled):hover { background: var(--control); }
+.locate-map { display: inline-flex; align-items: center; gap: 6px; min-height: 41px; padding: 0 10px; color: var(--accent); font-size: 13px; font-weight: 650; }
+.locate-map:disabled { opacity: .6; cursor: default; }
+.location-status { margin: 0; font-size: 12px; line-height: 1.5; }
+.location-status:not(:empty):not(.sr-only) { max-width: 184px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); box-shadow: 0 2px 6px #22314d12; }
+.my-location-marker { width: 16px; height: 16px; border: 2px solid #fff; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 5px #1562b940; pointer-events: none; }
+.my-location-label { position: absolute; bottom: calc(100% + 9px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--accent); box-shadow: 0 2px 6px #22314d12; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .map-status { position: absolute; z-index: 2; max-width: calc(100% - 105px); margin: 0; top: 15px; left: 15px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); font-size: 13px; }
 .attribution { position: absolute; bottom: 0; right: 0; max-width: 100%; padding: 3px 6px; border-radius: 6px 0 0; background: #fffcf2ed; color: #534d41; font: 10px system-ui, sans-serif; }
 .attribution a { text-decoration: none; }
@@ -662,12 +668,17 @@ html:has(.restaurant-dialog[open]) { overflow: hidden; }
         </div>
         <div class="map-frame">
           <div id="map" aria-label="北京城区交互地图"></div>
-          <div class="map-actions" aria-label="地图操作">
+          <div class="map-actions" role="group" aria-label="地图操作">
             <div class="zoom-controls">
               <button id="zoom-in" type="button" aria-label="放大地图" title="放大地图">+</button>
               <button id="zoom-out" type="button" aria-label="缩小地图" title="缩小地图">−</button>
             </div>
             <button id="fit-map" class="fit-map" type="button" aria-label="查看全部地图结果" title="查看全部地图结果"><span aria-hidden="true">⌖</span></button>
+            <button id="locate-map" class="locate-map" type="button" title="按 IP 估算位置" disabled>
+              <svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m20.5 3.5-5.7 17-3.1-8.2-8.2-3.1 17-5.7Z"/></svg>
+              我的位置
+            </button>
+            <p id="location-status" class="location-status" role="status"></p>
           </div>
           <p id="map-status" class="map-status" role="status" hidden></p>
           <div id="map-choices" class="map-choices" hidden></div>
@@ -770,6 +781,8 @@ const filterButtons = document.querySelectorAll("button[data-filter]");
 const fitButton = $("fit-map");
 const zoomIn = $("zoom-in");
 const zoomOut = $("zoom-out");
+const locateButton = $("locate-map");
+const locationStatus = $("location-status");
 const starCount = { "三星": 3, "二星": 2, "一星": 1 };
 const mobile = matchMedia("(max-width: 760px)");
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -783,6 +796,7 @@ let plotted = [];
 let selected = null;
 let map;
 let mapReady = false;
+let locationMarker;
 let searchFitTimer;
 
 function element(tag, className, value) {
@@ -1041,6 +1055,51 @@ function fitVisible(duration = motionDuration()) {
   map.fitBounds(bounds, { padding, maxZoom: 15, duration });
 }
 
+async function locateByIp() {
+  locateButton.disabled = true;
+  locationStatus.classList.remove("sr-only");
+  locationStatus.textContent = "正在按 IP 估算位置…";
+  locationMarker?.remove();
+  locationMarker = null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch("https://api.ip.sb/geoip", {
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error("IP location request failed");
+    const { longitude, latitude } = await response.json();
+    if (!Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
+        !Number.isFinite(latitude) || Math.abs(latitude) > 90) {
+      throw new Error("Invalid IP location coordinates");
+    }
+    const coordinates = [longitude, latitude];
+    if (!map.getMaxBounds().contains(coordinates)) {
+      locationStatus.textContent = "IP 估算位置在北京城区地图范围外。";
+      return;
+    }
+
+    const marker = element("div", "my-location-marker");
+    marker.setAttribute("role", "img");
+    marker.setAttribute("aria-label", "我的位置（IP 估算）");
+    marker.append(element("span", "my-location-label", "我的位置 · IP 估算"));
+    locationMarker = new maplibregl.Marker({ element: marker }).setLngLat(coordinates).addTo(map);
+    map.easeTo({ center: coordinates, zoom: 11, duration: motionDuration() });
+    locationStatus.classList.add("sr-only");
+    locationStatus.textContent = "已标出我的位置（IP 估算）。";
+  } catch {
+    locationStatus.textContent = "暂时无法估算位置，请稍后重试。";
+  } finally {
+    clearTimeout(timeout);
+    locateButton.disabled = false;
+  }
+}
+
 function renderDirectory() {
   const tokens = search.value.trim().split(/\s+/).map(normalize).filter(Boolean);
   const cuisine = cuisineFilter.value;
@@ -1101,6 +1160,7 @@ list.addEventListener("click", event => {
 fitButton.addEventListener("click", () => fitVisible());
 zoomIn.addEventListener("click", () => map?.zoomIn({ duration: motionDuration() }));
 zoomOut.addEventListener("click", () => map?.zoomOut({ duration: motionDuration() }));
+locateButton.addEventListener("click", locateByIp);
 for (const [id, kind] of [["all-total", "all"], ["starred-total", "starred"], ["office-total", "office"]]) {
   $(id).textContent = restaurants.filter(place => matchesFilter(place, kind)).length;
 }
@@ -1268,6 +1328,7 @@ function loadMap() {
     fitButton.disabled = plotted.length === 0;
     zoomIn.disabled = false;
     zoomOut.disabled = false;
+    locateButton.disabled = false;
     updateSelected();
     fitVisible(0);
     map.on("click", handleMapClick);
